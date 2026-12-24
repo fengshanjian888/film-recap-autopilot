@@ -31,8 +31,11 @@ ENHANCE_COMMANDS = {
     "jlcut-audio",
 }
 
+REPO_ROOT = HERE.parent
 DEFAULT_CANDIDATES = (
     os.environ.get("FORGE_MEDIA_BIN", "").strip(),
+    str(REPO_ROOT / "rust" / "forge-media" / "target" / "release" / "forge-media.exe"),
+    str(REPO_ROOT / "rust" / "forge-media" / "target" / "release" / "forge-media"),
     "forge-media.exe",
     "forge-media",
 )

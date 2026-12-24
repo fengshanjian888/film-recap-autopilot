@@ -87,7 +87,8 @@ Before initializing a workspace or downloading/rendering media, ask the user to 
 
 ## References
 
-- `scripts/v7_forge.py` — **V7.0.0 unified entrypoint** (`status`, `scan`, `check`, `vo-lint`, `evidence`, `sub-check`, `dedup`, `encode`, `sheet`, `check-env`, `bench` + forwards all 7 `v6_enhance.py` commands)
+- `rust/forge-media/` — bundled standalone Rust CLI source (`cargo build --release --manifest-path rust/forge-media/Cargo.toml`; auto-detected by `v7_forge.py` and `v6_enhance.py`)
+- `scripts/v7_forge.py` — **V7.0.0 unified entrypoint** (`status`, `scan`, `check`, `vo-lint`, `evidence`, `sub-check`, `tail-tag`, `dedup`, `encode`, `sheet`, `check-env`, `bench` + forwards all 7 `v6_enhance.py` commands)
 - `scripts/v6_enhance.py` — `sidechain-mix`, `demucs-prep`, `pacing-report` (Rust-accelerated when `forge-media` is available, with automatic FFmpeg fallback), `score-window`, `export-srt`, `retention-lint`, `jlcut-audio`
 - `docs/WORKFLOW_SOP.md` — full CLI flow, flexible source input modes & troubleshooting
 - `docs/BGM_LIBRARY_SETUP.md` — BGM library slugs, Whisper models & `.env` setup

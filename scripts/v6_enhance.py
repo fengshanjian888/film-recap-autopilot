@@ -23,8 +23,11 @@ from pathlib import Path
 
 
 def _find_forge_media() -> str | None:
+    repo_root = Path(__file__).resolve().parent.parent
     for cand in (
         os.environ.get("FORGE_MEDIA_BIN", "").strip(),
+        str(repo_root / "rust" / "forge-media" / "target" / "release" / "forge-media.exe"),
+        str(repo_root / "rust" / "forge-media" / "target" / "release" / "forge-media"),
         "forge-media.exe",
         "forge-media",
     ):

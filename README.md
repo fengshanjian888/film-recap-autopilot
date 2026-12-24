@@ -43,6 +43,8 @@ film-recap-autopilot/
 ├── templates/
 │   ├── project_config.example.json       # 通用项目配置模板
 │   └── v6_scripts.example.json           # 紧凑解说稿 JSON 样板
+├── rust/
+│   └── forge-media/                      # V7.0.0 Rust 高速单文件 CLI 源码（scan/check/vo-lint/evidence/sub-check/tail-tag/dedup/encode/sheet/bench）
 └── scripts/
     ├── v7_forge.py                       # V7.0.0 统一入口（v6_enhance 7 命令 + 可选 Rust forge-media）
     ├── v6_pipeline.py                    # 主控 CLI（init/download/index/compile/render-qa/chaitiao/publish-album）
@@ -66,7 +68,11 @@ film-recap-autopilot/
 ### 1. 环境准备
 - Python `3.10+`
 - 系统已安装 `ffmpeg` / `ffprobe`（支持 `h264_nvenc` 更佳，无 GPU 可自动回退 CPU）
-- （可选）若本机有编译好的 Rust `forge-media` 二进制，可在 `.env` 中配置 `FORGE_MEDIA_BIN` 或将其放入 `PATH` 以启用 Rust 加速；不装也可全程纯 Python 运行。
+- **（推荐）编译内置 Rust 加速核心 `forge-media`**（需安装 Rust `1.85+`；编译完 `v7_forge.py` 与 `v6_enhance.py` 会自动发现，零配置生效；不装 Rust 也可全程纯 Python 回退运行）：
+```bash
+cargo build --release --manifest-path rust/forge-media/Cargo.toml
+python scripts/v7_forge.py status
+```
 - 安装 Python 依赖：
 ```bash
 pip install -r requirements.txt

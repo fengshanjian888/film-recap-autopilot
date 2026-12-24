@@ -29,3 +29,8 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+
+# Rust build artifacts
+target/
+rust/**/target/
+**/*.rs.bk

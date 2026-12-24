@@ -103,6 +103,18 @@ python scripts/v6_pipeline.py chaitiao ./workspace/my_drama_clips \
 ## 详细文档
 
 - [WORKFLOW_SOP.md](docs/WORKFLOW_SOP.md) — 端到端标准作业手册
+- [BGM_LIBRARY_SETUP.md](docs/BGM_LIBRARY_SETUP.md) — BGM 曲库 slug、Whisper 模型与 `.env` 配置说明（v6.0.1）
 - [WRITER_GUIDE.md](docs/WRITER_GUIDE.md) — 解说稿密度、钩子与原声戏眼规范
 - [AUDIO_AND_BGM_SPEC.md](docs/AUDIO_AND_BGM_SPEC.md) — 配音、响度与双色字幕标准
 - [NAMING_AND_COMPLIANCE.md](docs/NAMING_AND_COMPLIANCE.md) — 命名一致性与防查重检查清单
+
+---
+
+## 更新日志
+
+### v6.0.1（修复反馈问题）
+- 补齐 5 个缺失依赖模块：`v5_media_review.py`、`v5_render_receipt.py`、`v5_resume.py`、`v5_hidden_cut_draft.py`、`v5_writer_patch.py`，实测 `import v4_build / v5_archive_qa / v5_hidden_cut_repair / v6_pipeline` 全部零报错；
+- 修复 `v4_build.py` 中 `fish_key()` 整文件按第一个 `=` 切割的 Bug，支持标准多行 `.env` 与 `#` 注释；
+- `v4_common.py` 自动从 `.env` 读取 `HTTP_PROXY` 与 `FISH_VOICE_REFERENCE_ID`；
+- `v6_pipeline.py` 的 `index` / `render-qa` 移除硬编码 `cuda` + `local_files_only=True`，支持 `--device auto|cuda|cpu` 自动平滑回退 CPU `int8`，并新增 `render-qa --force` 强制重渲开关；
+- 新增 [BGM_LIBRARY_SETUP.md](docs/BGM_LIBRARY_SETUP.md) 说明 BGM 曲库 slug、`workspace/_whisper_models/` 与可选发布适配器边界。

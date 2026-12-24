@@ -100,7 +100,21 @@ def fade(a: np.ndarray, fin: float = 0.03, fout: float = 0.05) -> np.ndarray:
 
 
 def fish_key(secrets_env: Path) -> str:
-    return secrets_env.read_text(encoding="utf-8").strip().split("=", 1)[1]
+    """Safely parse FISH_AUDIO_API_KEY from a multi-line .env file (ignoring comments) or os.environ."""
+    if secrets_env.is_file():
+        for raw_line in secrets_env.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            if k.strip() == "FISH_AUDIO_API_KEY":
+                val = v.strip().strip('"').strip("'")
+                if val and not val.startswith("your_"):
+                    return val
+    env_val = os.environ.get("FISH_AUDIO_API_KEY", "").strip()
+    if env_val:
+        return env_val
+    raise RuntimeError(f"Missing valid FISH_AUDIO_API_KEY in {secrets_env} or environment")
 
 
 FISH_OUTAGE_EXIT = 75

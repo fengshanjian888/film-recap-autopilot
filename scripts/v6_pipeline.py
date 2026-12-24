@@ -323,13 +323,25 @@ def cmd_index(args: argparse.Namespace) -> None:
         tr_json = proj / "transcripts" / f"{stem}.json"
         if not tr_json.exists() or tr_json.stat().st_size < 100:
             if model is None:
-                model = WhisperModel(
-                    "small",
-                    device="cuda",
-                    compute_type="float16",
-                    download_root=str(WHISPER_DIR),
-                    local_files_only=True,
-                )
+                local_only = bool(getattr(args, "local_only", False))
+                req_dev = str(getattr(args, "device", "auto") or "auto")
+                if req_dev == "cpu":
+                    model = WhisperModel(
+                        "small", device="cpu", compute_type="int8",
+                        download_root=str(WHISPER_DIR), local_files_only=local_only,
+                    )
+                else:
+                    try:
+                        model = WhisperModel(
+                            "small", device="cuda", compute_type="float16",
+                            download_root=str(WHISPER_DIR), local_files_only=local_only,
+                        )
+                    except Exception as _cuda_err:
+                        print(f"[ASR] CUDA unavailable ({_cuda_err}); falling back to CPU int8", flush=True)
+                        model = WhisperModel(
+                            "small", device="cpu", compute_type="int8",
+                            download_root=str(WHISPER_DIR), local_files_only=local_only,
+                        )
             print(f"[ASR] {stem} ({lang})...", flush=True)
             import numpy as np
             pcm_raw = subprocess.check_output(
@@ -649,10 +661,19 @@ def cmd_render_qa(args: argparse.Namespace) -> None:
                     device="cuda",
                     compute_type="float16",
                     download_root=str(render_project["whisper_dir"]),
-                    local_files_only=True,
+                    local_files_only=False,
                 )
             except Exception:
-                v4_build._WHISPER = None
+                try:
+                    v4_build._WHISPER = WhisperModel(
+                        "small",
+                        device="cpu",
+                        compute_type="int8",
+                        download_root=str(render_project["whisper_dir"]),
+                        local_files_only=False,
+                    )
+                except Exception:
+                    v4_build._WHISPER = None
         return native_align(wav, render_project)
 
     v4_build.whisper_chars = gpu_align
@@ -683,7 +704,8 @@ def cmd_render_qa(args: argparse.Namespace) -> None:
     ep_start = args.start or targets[0]["ep"]
     ep_end = args.end or targets[-1]["ep"]
     eps = [str(t["ep"]) for t in targets if ep_start <= int(t["ep"]) <= ep_end]
-    sys.argv = ["v4_batch_render.py", "--project-dir", str(proj), "--skip-existing", "--eps"] + eps
+    skip_flag = [] if getattr(args, "force", False) else ["--skip-existing"]
+    sys.argv = ["v4_batch_render.py", "--project-dir", str(proj)] + skip_flag + ["--eps"] + eps
     v4_batch_render.main()
 
     # Run archive QA (v5_archive_qa expects a non-existing target dir)
@@ -891,6 +913,8 @@ def main() -> None:
     p_idx = sub.add_parser("index")
     p_idx.add_argument("project")
     p_idx.add_argument("--cases", type=int, nargs="+", default=list(range(1, 7)))
+    p_idx.add_argument("--device", choices=["auto", "cuda", "cpu"], default="auto")
+    p_idx.add_argument("--local-only", action="store_true")
     p_idx.set_defaults(func=cmd_index)
 
     p_cmp = sub.add_parser("compile")
@@ -903,6 +927,7 @@ def main() -> None:
     p_rq.add_argument("--start", type=int, default=0)
     p_rq.add_argument("--end", type=int, default=0)
     p_rq.add_argument("--workers", type=int, default=2)
+    p_rq.add_argument("--force", action="store_true", help="Re-render existing episodes instead of skipping")
     p_rq.set_defaults(func=cmd_render_qa)
 
     p_ct = sub.add_parser("chaitiao")

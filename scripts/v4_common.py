@@ -33,6 +33,15 @@ def load_project(project_dir: str | Path) -> dict:
         raise FileNotFoundError(f"Missing project_config.json in {pdir}")
     raw = json.loads(cfg_path.read_text(encoding="utf-8"))
     shared = Path(raw.get("shared_root", str(DEFAULT_SHARED_ROOT)))
+    secrets_env = Path(raw.get("secrets_env", str(shared / ".env")))
+    env_vars: dict[str, str] = {}
+    if secrets_env.is_file():
+        for _raw_line in secrets_env.read_text(encoding="utf-8").splitlines():
+            _line = _raw_line.strip()
+            if not _line or _line.startswith("#") or "=" not in _line:
+                continue
+            _k, _v = _line.split("=", 1)
+            env_vars[_k.strip()] = _v.strip().strip('"').strip("'")
     album = raw["album"]
     out_dir = Path(raw.get("out_dir", str(shared / f"{album}_分集_V4")))
     hardsub_raw = raw.get("hardsub_cleanup")
@@ -45,13 +54,18 @@ def load_project(project_dir: str | Path) -> dict:
             hp = pdir / hp
         if hp.is_file():
             hardsub_cfg = json.loads(hp.read_text(encoding="utf-8"))
+    voice_cfg = dict(raw.get("voice", dict(DEFAULT_VOICE)))
+    if not voice_cfg.get("reference_id") or str(voice_cfg.get("reference_id")).startswith("YOUR_"):
+        ref_env = env_vars.get("FISH_VOICE_REFERENCE_ID") or os.environ.get("FISH_VOICE_REFERENCE_ID", "")
+        if ref_env and not ref_env.startswith("your_"):
+            voice_cfg["reference_id"] = ref_env
     return {
         "album": album,
         "project_dir": pdir,
         "out_dir": out_dir,
         "shared_root": shared,
         "bgm_lib": Path(raw.get("bgm_lib", str(shared / "_bgm_library"))),
-        "secrets_env": Path(raw.get("secrets_env", str(shared / ".env"))),
+        "secrets_env": secrets_env,
         "asr_pkg": Path(raw.get("asr_pkg", str(DEFAULT_ASR_PKG))),
         "whisper_dir": Path(raw.get("whisper_dir", str(DEFAULT_WHISPER_DIR))),
         "targets_file": pdir / raw.get("targets_file", "v4_targets.json"),
@@ -60,8 +74,8 @@ def load_project(project_dir: str | Path) -> dict:
         "crop_edge_pct": float(raw.get("crop_edge_pct", 0.0)),
         "hardsub_cleanup": hardsub_cfg,
         "source_lang": raw.get("source_lang", "en"),
-        "proxy": raw.get("proxy", os.environ.get("HTTP_PROXY", "")),
-        "voice": raw.get("voice", dict(DEFAULT_VOICE)),
+        "proxy": raw.get("proxy") or env_vars.get("HTTP_PROXY") or os.environ.get("HTTP_PROXY", ""),
+        "voice": voice_cfg,
         "waves": raw.get("waves", {}),
         "publish_title_suffix": raw.get("publish_title_suffix", "").strip(),
         "album_id": raw.get("album_id", ""),

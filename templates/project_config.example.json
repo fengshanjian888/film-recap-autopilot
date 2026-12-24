@@ -1,0 +1,28 @@
+{
+  "album": "示例剧名·深度拉片",
+  "album_id": "",
+  "project_dir": "./workspace/example_project",
+  "out_dir": "./workspace/example_project_episodes",
+  "shared_root": "./workspace",
+  "bgm_lib": "./workspace/_bgm_library",
+  "secrets_env": "./.env",
+  "asr_pkg": "./workspace/_asr_pkg",
+  "whisper_dir": "./workspace/_whisper_models",
+  "cover_image": "./workspace/example_project/cover.jpg",
+  "targets_file": "v4_targets.json",
+  "color_mode": "color",
+  "source_lang": "zh",
+  "crop_y_bias": 0.45,
+  "crop_edge_pct": 0.10,
+  "proxy": "",
+  "voice": {
+    "engine": "fish",
+    "model": "s3-pro-free",
+    "reference_id": "YOUR_FISH_VOICE_REFERENCE_ID",
+    "speed": 1.05,
+    "temperature": 0.7,
+    "top_p": 0.7
+  },
+  "bvid": "",
+  "drama_title": "示例剧名"
+}

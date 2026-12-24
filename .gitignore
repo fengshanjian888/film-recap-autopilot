@@ -1,0 +1,31 @@
+# Secrets & local config
+.env
+*.env
+_secrets/
+
+# Local media & caches
+workspace/
+_tv_cache/
+source_staging/
+v4_work/
+v5_work/
+shots/
+transcripts/
+v4_storyboards/
+v4_reports/
+v6_digest/
+*.mp4
+*.mkv
+*.webm
+*.wav
+*.mp3
+*.m4a
+*.jpg
+*.png
+*.zip
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/

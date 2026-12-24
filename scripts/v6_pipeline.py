@@ -810,83 +810,77 @@ def cmd_chaitiao(args: argparse.Namespace) -> None:
     print(json.dumps({"ok": True, "album": album, "clips": len(done), "total_sec": tot_s, "total_min": round(tot_s / 60, 2)}, ensure_ascii=False))
 
 
+PLATFORM_PRESETS = {
+    "local": {"label": "Local Export Only", "aspect": "16:9 / 9:16", "title_max_chars": 80, "cover_ratios": ["16:9", "3:4"]},
+    "douyin": {"label": "抖音 (Douyin)", "aspect": "9:16 / 16:9", "title_max_chars": 30, "cover_ratios": ["3:4", "16:9"]},
+    "bilibili": {"label": "B站 (Bilibili)", "aspect": "16:9", "title_max_chars": 80, "cover_ratios": ["16:9", "4:3"]},
+    "kuaishou": {"label": "快手 (Kuaishou)", "aspect": "9:16 / 16:9", "title_max_chars": 30, "cover_ratios": ["3:4"]},
+    "xiaohongshu": {"label": "小红书 (Xiaohongshu)", "aspect": "3:4 / 9:16", "title_max_chars": 20, "cover_ratios": ["3:4"]},
+    "wechat-channels": {"label": "微信视频号 (WeChat Channels)", "aspect": "9:16 / 16:9", "title_max_chars": 30, "cover_ratios": ["3:4", "16:9"]},
+    "youtube": {"label": "YouTube / Shorts", "aspect": "16:9 / 9:16", "title_max_chars": 100, "cover_ratios": ["16:9"]},
+    "tiktok": {"label": "TikTok", "aspect": "9:16", "title_max_chars": 100, "cover_ratios": ["9:16"]},
+    "short-drama": {"label": "短剧/合集类平台 (Short-Drama / Series Platforms)", "aspect": "16:9 / 9:16", "title_max_chars": 40, "cover_ratios": ["3:4"]},
+}
+
+
 def cmd_publish_album(args: argparse.Namespace) -> None:
-    """Create (if no album_id) + append all remaining episodes + set finished via Fanqie CDP."""
+    """Export a platform-agnostic `publish_manifest.json` (and optionally invoke a custom PUBLISH_ADAPTER)."""
     proj = Path(args.project).resolve()
     sys.path.insert(0, str(KIT))
-    import fanqie_create_or_append as uploader
-    import fanqie_local_replace as fq
-    import v5_publish_new_album as pub_new
     from v4_common import load_project, load_targets
 
     project = load_project(proj)
     targets = load_targets(project)
-    album_id = str(project.get("album_id") or "").strip()
-    if not album_id:
-        # Check if album already exists on album-list before creating (idempotent) + enforce strict 3 new albums/day cap
-        from datetime import datetime
-        today_str = datetime.now().strftime("%Y-%m-%d")
-        tab0 = fq.http_req("/new", "https://YOUR_PLATFORM_DOMAIN/album-list")["targetId"]
-        try:
-            for _ in range(20):
-                if fq.ev(tab0, f"!!document.querySelector({json.dumps(pub_new.SEARCH)})"):
-                    break
-                sleep(0.8)
-            today_cnt = int(fq.ev(tab0, f"(document.body.innerText.match(/发布时间\\s*{today_str}/g) || []).length") or 0)
-            matches = pub_new.search_album(tab0, args.account, project["album"])
-            if matches:
-                album_id = str(matches[0]["album_id"] if isinstance(matches[0], dict) else matches[0])
-                print(f"[FOUND EXISTING] {project['album']} album_id={album_id}", flush=True)
-            elif today_cnt >= 3:
-                raise RuntimeError(f"每日新建合集上限已达 {today_cnt}/3（{today_str}），已自动拦截本次建集以遵守每日最多 3 部规则！")
-        finally:
-            fq.http_req(f"/close?target={tab0}")
-    if not album_id:
-        # Create album with first_batch episodes
-        tab = fq.http_req("/new", "https://YOUR_PLATFORM_DOMAIN/album-create")["targetId"]
-        try:
-            pub_new.fill_form(tab, args.account, project, args.intro)
-            first_n = min(args.first_batch, len(targets))
-            metas = uploader.prep_metas(project, list(range(1, first_n + 1)))
-            uploader.upload_and_wait(tab, metas, expected_total=first_n, is_create=True)
-        finally:
-            fq.http_req(f"/close?target={tab}")
-        # Read back album_id via search_album
-        tab2 = fq.http_req("/new", "https://YOUR_PLATFORM_DOMAIN/album-list")["targetId"]
-        try:
-            for _ in range(20):
-                if fq.ev(tab2, f"!!document.querySelector({json.dumps(pub_new.SEARCH)})"):
-                    break
-                sleep(0.8)
-            matches = pub_new.search_album(tab2, args.account, project["album"])
-            album_id = str(matches[0]["album_id"] if isinstance(matches[0], dict) else matches[0]) if matches else ""
-        finally:
-            fq.http_req(f"/close?target={tab2}")
-        if not album_id:
-            raise RuntimeError("Created album but could not read album_id from album-list")
-    cfg_p = proj / "project_config.json"
-    cfg = json.loads(cfg_p.read_text(encoding="utf-8"))
-    if cfg.get("album_id") != album_id:
-        cfg["album_id"] = album_id
-        cfg_p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-        print(f"[SAVED ALBUM_ID] {project['album']} album_id={album_id}", flush=True)
+    out_dir = Path(project["out_dir"])
+    platform = str(args.platform or "local").strip().lower()
+    preset = PLATFORM_PRESETS.get(platform, PLATFORM_PRESETS["local"])
 
-    # Append remaining episodes using v5_resume publish (works cleanly once album_id is set)
-    # Note: for chaitiao without v4_work manifests, append directly via fanqie_create_or_append
-    project = load_project(proj)
-    tab = fq.http_req("/new", "https://YOUR_PLATFORM_DOMAIN/album-list")["targetId"]
-    try:
-        while True:
-            cur_n = fq.open_album_edit(tab, album_id)
-            if cur_n >= len(targets):
-                break
-            batch = list(range(cur_n + 1, min(cur_n + args.subbatch, len(targets)) + 1))
-            metas = uploader.prep_metas(project, batch)
-            print(f"[APPEND] {project['album']} {batch[0]}-{batch[-1]} ({len(targets)} total)", flush=True)
-            uploader.upload_and_wait(tab, metas, expected_total=cur_n + len(batch), is_create=False)
-        print(json.dumps({"ok": True, "album": project["album"], "album_id": album_id, "uploaded": len(targets)}, ensure_ascii=False))
-    finally:
-        fq.http_req(f"/close?target={tab}")
+    episodes = []
+    for t in targets:
+        ep_num = int(t["ep"])
+        title = str(t.get("title") or f"{project['album']}—第{ep_num:03d}集")
+        mp4 = out_dir / f"ep{ep_num:03d}.mp4"
+        if not mp4.is_file():
+            # Fallback: match any mp4 containing ep number
+            matches = sorted(out_dir.glob(f"*ep{ep_num:03d}*.mp4")) + sorted(out_dir.glob(f"*第{ep_num:03d}集*.mp4"))
+            mp4 = matches[0] if matches else mp4
+        episodes.append({
+            "ep": ep_num,
+            "title": title,
+            "file": str(mp4),
+            "exists": mp4.is_file(),
+            "size_mb": round(mp4.stat().st_size / (1024 * 1024), 2) if mp4.is_file() else 0.0,
+        })
+
+    manifest = {
+        "schema_version": "7.0.0",
+        "platform": platform,
+        "platform_preset": preset,
+        "account_alias": args.account,
+        "album": project["album"],
+        "intro": args.intro,
+        "cover_image": str(project.get("cover_image") or ""),
+        "episode_count": len(episodes),
+        "ready_count": sum(1 for e in episodes if e["exists"]),
+        "episodes": episodes,
+    }
+    manifest_path = proj / f"publish_manifest_{platform}.json"
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    adapter = os.environ.get("PUBLISH_ADAPTER", "").strip()
+    if adapter and Path(adapter).is_file() and platform != "local":
+        r = subprocess.run([sys.executable, adapter, str(manifest_path)])
+        if r.returncode != 0:
+            raise SystemExit(r.returncode)
+
+    print(json.dumps({
+        "ok": True,
+        "platform": platform,
+        "manifest": str(manifest_path),
+        "episode_count": len(episodes),
+        "ready_count": manifest["ready_count"],
+        "adapter_used": bool(adapter and Path(adapter).is_file() and platform != "local"),
+    }, ensure_ascii=False))
 
 
 def main() -> None:
@@ -941,12 +935,11 @@ def main() -> None:
     p_ct.add_argument("--workers", type=int, default=2)
     p_ct.set_defaults(func=cmd_chaitiao)
 
-    p_pub = sub.add_parser("publish-album")
+    p_pub = sub.add_parser("publish-album", help="Export multi-platform publish manifest (and optional custom adapter)")
     p_pub.add_argument("project")
-    p_pub.add_argument("--account", default="YOUR_ACCOUNT_NAME")
-    p_pub.add_argument("--intro", required=True)
-    p_pub.add_argument("--first-batch", type=int, default=6)
-    p_pub.add_argument("--subbatch", type=int, default=6)
+    p_pub.add_argument("--platform", choices=sorted(PLATFORM_PRESETS.keys()), default="local")
+    p_pub.add_argument("--account", default="YOUR_ACCOUNT_ALIAS")
+    p_pub.add_argument("--intro", default="")
     p_pub.set_defaults(func=cmd_publish_album)
 
     args = p.parse_args()

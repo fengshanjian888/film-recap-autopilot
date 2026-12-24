@@ -1,21 +1,22 @@
-# Film Recap Autopilot (V6)
+# Film Recap Autopilot (V7.0.0)
 
-一套**低 Token 消耗、可复用、零硬编码**的原创影视解说全自动生产工作流，同时支持：
-1. **独立 CLI 流水线**（`scripts/v6_pipeline.py`）：本地完成建项、索引、编译分镜、免费 TTS 配音、GPU 硬件渲染与质检；
-2. **AI Agent Skill**（`SKILL.md`）：可直接放入 Antigravity / Codex / Claude Code 的 Skills 目录，让 Agent 按低消耗 SOP 自动跑完全流程。
+一套**低 Token 消耗、跨平台通用、零硬编码**的原创影视/动漫解说全自动生产工作流，同时支持：
+1. **独立 CLI 流水线**（`scripts/v6_pipeline.py` + `scripts/v7_forge.py`）：本地完成建项、索引、留存预检、编译分镜、免费 TTS 配音、GPU/CPU 渲染、物理质检与多平台发布清单导出；
+2. **AI Agent Skill**（`SKILL.md`）：可直接放入 Antigravity / Codex / Claude Code 的 Skills 目录；开工前自动通过多选题向用户确认**目标发布平台、成片形态、原片获取方式、包装样式与硬件模式**。
 
-> **免责声明与合规说明**：本项目仅提供通用视频剪辑、ASR/TTS 编排与质检脚本模板，**不包含任何受版权保护的影视素材、平台账号、Cookie、API 密钥或绕过平台保护的工具**。使用前请确保你拥有对应素材的合法使用/二创授权。
+> **免责声明与合规说明**：本项目仅提供通用视频剪辑、ASR/TTS 编排、质检与多平台发布清单工具，**不包含任何受版权保护的影视素材、平台账号、Cookie、API 密钥、个人剧目数据或绕过平台保护的脚本**。使用前请确保你拥有对应素材的合法使用/二创授权。
 
 ---
 
-## 核心亮点
+## V7.0.0 核心亮点
 
-- **低 Token 消耗（压降约 99%）**：把重复的建项、镜头切点检测、避黑场、原声戏眼穿插、BGM 混音、封面生成与硬指标质检全部收拢到确定性 Python 脚本；大模型只需读极简时间轴锚点，**一次性输出 1 份紧凑的 `v6_scripts.json`**。
-- **双形态支持**：
-  - **原创深度解说 / 拉片**：旁白（VO）占比严格保持 **70%+**，自动穿插原声戏眼并归零避让 BGM，双色字幕（白/暖金）+ 轻推拉运镜。
-  - **高能纯享拆条（`chaitiao`）**：按固定时长（如 `90s`）快速批量切分无水印原片并自动生成竖版合集封面。
-- **硬指标自动质检**：每集自动检测时长、响度（`-16 LUFS`）、真峰值（`TP <= -1.0 dBTP`）、黑场（`black=0`）、超长静音（`sil=0`）与镜内隐性切点（`hcuts`）。
-- **多语种与多画幅兼容**：通过 `source_lang`（`zh` / `en` / `ja` / `ko` 等）与 `crop_edge_pct` / `crop_y_bias` 适配 `4:3`、`16:9` 及带台标/硬字幕边缘的片源。
+- **全平台解耦，不绑定单一平台**：原生支持输出适配 **抖音、B站、小红书、微信视频号、快手、YouTube/Shorts、TikTok、各类短剧/合集平台** 或 **纯本地成片/SRT/剪映草稿**，并通过 `publish-album --platform <name>` 生成通用 `publish_manifest_<platform>.json`（可选挂接自定义 `PUBLISH_ADAPTER`）。
+- **多种原片导入方式**：支持用户直接拖入本地整部剧/单集文件夹、提供合规片源链接拉取，或由 Agent 协助检索公版/合规片源并经用户确认后再下载。
+- **开局交互式提问（`SKILL.md` Step 0）**：Agent 启动任务前会先问清目标平台、画幅与形态、原片来源、包装偏好与本机硬件模式，避免做错规格返工。
+- **低 Token 消耗（压降约 99%）**：把建项、切点检测、避黑场、原声戏眼穿插、BGM 混音、封面生成与质检全部收拢到本地脚本；大模型只需读极简时间轴锚点，一次性输出 1 份紧凑的 `v6_scripts.json`。
+- **完整整合 V6.1 留存与动漫工具箱 + V7.0.0 可选 Rust 加速**：
+  - `scripts/v7_forge.py` 统一入口聚合 `v6_enhance.py` 全部 7 个增强命令（`sidechain-mix`、`demucs-prep`、`pacing-report`、`score-window`、`export-srt`、`retention-lint`、`jlcut-audio`）以及可选的 Rust 单文件 `forge-media` 高速引擎（若配置 `FORGE_MEDIA_BIN` 或置于 `PATH`，单遍体检/扫描可提速约 **2.7×**、质检 JSON 体积缩小约 **92%**；未安装时自动平滑回退纯 Python/FFmpeg）。
+- **多形态与多语种支持**：支持横/竖屏原创深度解说（VO 占比 ≥70%）、动漫解说（`ANIME_RECAP_GUIDE.md`）与固定时长高能纯享拆条（`chaitiao`），适配 `zh` / `en` / `ja` / `ko` 等语种。
 
 ---
 
@@ -24,30 +25,38 @@
 ```text
 film-recap-autopilot/
 ├── README.md
-├── SKILL.md                           # AI Agent 通用 Skill 入口
-├── LICENSE                            # MIT
-├── .env.example                       # 环境变量模板（请复制为 .env 后填写）
+├── SKILL.md                              # AI Agent 通用 Skill 入口（含多平台开局提问）
+├── VERSION                               # 7.0.0
+├── CHANGELOG.md                          # V6.0.1 → V6.1 → V7.0.0 更新日志
+├── LICENSE                               # MIT
+├── .env.example                          # 环境变量模板（请复制为 .env 后填写）
 ├── requirements.txt
 ├── docs/
-│   ├── WORKFLOW_SOP.md                # 端到端标准作业流程
-│   ├── WRITER_GUIDE.md                # V6 紧凑解说稿创作规范
-│   ├── AUDIO_AND_BGM_SPEC.md          # 配音、混音与字幕规范
-│   └── NAMING_AND_COMPLIANCE.md       # 合集/分集命名规范与防查重建议
+│   ├── WORKFLOW_SOP.md                   # 端到端标准作业流程（含 3 种片源导入方式）
+│   ├── BGM_LIBRARY_SETUP.md              # BGM 曲库 slug、Whisper 模型与 .env 配置说明
+│   ├── WRITER_GUIDE.md                   # 紧凑解说稿创作规范
+│   ├── AUDIO_AND_BGM_SPEC.md             # 配音、响度与双色字幕规范
+│   ├── NAMING_AND_COMPLIANCE.md          # 多平台命名规范与防查重建议
+│   ├── ANIME_RECAP_GUIDE.md              # 动漫解说专项适配指南（画面/BGM/文案/节奏）
+│   ├── OPEN_SOURCE_ECOSYSTEM.md          # GitHub 影视/动漫解说生态雷达
+│   └── RESEARCH_AND_RETENTION_SCIENCE.md # 前沿论文（arXiv/CVPR）与创作者留存科学
 ├── templates/
-│   ├── project_config.example.json    # 通用项目配置模板
-│   └── v6_scripts.example.json        # 紧凑解说稿 JSON 样板
+│   ├── project_config.example.json       # 通用项目配置模板
+│   └── v6_scripts.example.json           # 紧凑解说稿 JSON 样板
 └── scripts/
-    ├── v6_pipeline.py                 # V6 主控 CLI（init/download/index/compile/render-qa/chaitiao）
-    ├── v4_common.py                   # 通用配置加载器
-    ├── v4_build.py                    # 单集分镜渲染与混音引擎
-    ├── v4_index.py / v4_index_batch.py# 场景切点检测
-    ├── v4_transcribe.py               # GPU faster-whisper 转录
-    ├── v4_validate_and_align.py       # 词级原声边界对齐
-    ├── v4_batch_render.py             # 批量渲染调度
-    ├── v4_fix_black.py                # 暗景/黑场自动换镜修复
-    ├── v4_qa.py / v5_archive_qa.py    # 物理质检与归档汇总
+    ├── v7_forge.py                       # V7.0.0 统一入口（v6_enhance 7 命令 + 可选 Rust forge-media）
+    ├── v6_pipeline.py                    # 主控 CLI（init/download/index/compile/render-qa/chaitiao/publish-album）
+    ├── v6_enhance.py                     # 增强工具箱（pacing-report 支持 Rust 加速与自动回退；retention-lint 去重与 AI 套话检查）
+    ├── v4_common.py                      # 通用配置加载器
+    ├── v4_build.py                       # 单集分镜渲染与混音引擎
+    ├── v4_index.py / v4_index_batch.py   # 场景切点检测
+    ├── v4_transcribe.py                  # GPU/CPU faster-whisper 转录
+    ├── v4_validate_and_align.py          # 词级原声边界对齐
+    ├── v4_batch_render.py                # 批量渲染调度
+    ├── v4_fix_black.py                   # 暗景/黑场自动换镜修复
+    ├── v4_qa.py / v5_archive_qa.py       # 物理质检与归档汇总
     ├── v4_detect_hardsub.py / v4_region_filters.py
-    └── v5_hidden_cut_repair.py        # 镜内隐性切点修复
+    └── v5_hidden_cut_*.py / v5_media_review.py / v5_render_receipt.py / v5_resume.py / v5_writer_patch.py
 ```
 
 ---
@@ -56,30 +65,39 @@ film-recap-autopilot/
 
 ### 1. 环境准备
 - Python `3.10+`
-- 系统已安装 `ffmpeg` / `ffprobe`（支持 `h264_nvenc` 更佳，无 GPU 可自动回退）
+- 系统已安装 `ffmpeg` / `ffprobe`（支持 `h264_nvenc` 更佳，无 GPU 可自动回退 CPU）
+- （可选）若本机有编译好的 Rust `forge-media` 二进制，可在 `.env` 中配置 `FORGE_MEDIA_BIN` 或将其放入 `PATH` 以启用 Rust 加速；不装也可全程纯 Python 运行。
 - 安装 Python 依赖：
 ```bash
 pip install -r requirements.txt
 cp .env.example .env
-# 在 .env 中填入你的 FISH_AUDIO_API_KEY 与 FISH_VOICE_REFERENCE_ID
+# 在 .env 中填入你的 FISH_AUDIO_API_KEY 与可选配置
 ```
 
-### 2. 标准 5 步走（原创解说合集）
+### 2. 标准流程（原创解说合集）
 
 ```bash
 # 1) 初始化项目目录
 python scripts/v6_pipeline.py init ./workspace/my_drama --album "示例剧名·深度拉片" --title "示例剧名" --lang zh
 
-# 2) 放入授权原片 ./workspace/my_drama/_tv_cache/tv01.mp4 ...（或使用 download 子命令）
+# 2) 准备片源（任选其一）：
+#    方式 A：将已授权的本地整部剧/单集放入 ./workspace/my_drama/_tv_cache/tv01.mp4 ...
+#    方式 B：使用 download 子命令从公开合规链接拉取
+#    方式 C：在 Agent 对话中让 Agent 协助检索公版/授权片源并确认后再下载
 
-# 3) 本地 GPU 转录 + 镜头切点索引
-python scripts/v6_pipeline.py index ./workspace/my_drama --cases 1 2 3
+# 3) 转录 + 镜头切点索引（自动检测 CUDA，无独显自动回退 CPU）
+python scripts/v6_pipeline.py index ./workspace/my_drama --cases 1 2 3 --device auto
 
-# 4) 参考 templates/v6_scripts.example.json 编写 v6_scripts.json，然后编译完整分镜与封面
+# 4) 编写 v6_scripts.json 后先跑留存率预检，再编译完整分镜与封面
+python scripts/v7_forge.py retention-lint --scripts ./workspace/my_drama/v6_scripts.json --ep 1
 python scripts/v6_pipeline.py compile ./workspace/my_drama
 
-# 5) 批量配音 + GPU 渲染 + 物理质检
+# 5) 批量配音 + 渲染 + 物理质检（支持 --force 强制重渲）
 python scripts/v6_pipeline.py render-qa ./workspace/my_drama
+
+# 6) 镜头节奏体检 & 导出多平台发布清单（支持 douyin/bilibili/xiaohongshu/wechat-channels/kuaishou/youtube/tiktok/short-drama/local）
+python scripts/v7_forge.py pacing-report --video ./workspace/my_drama_episodes/ep001.mp4
+python scripts/v6_pipeline.py publish-album ./workspace/my_drama --platform bilibili --intro "示例合集简介"
 ```
 
 ### 3. 快速纯享拆条
@@ -88,33 +106,26 @@ python scripts/v6_pipeline.py render-qa ./workspace/my_drama
 python scripts/v6_pipeline.py chaitiao ./workspace/my_drama_clips \
   --src ./workspace/my_drama/_tv_cache/tv01.mp4 \
   --start-sec 0 --real-end 5400 --seg-sec 90 \
-  --crop-edge 0.10 --cover-subtitle "1分30秒高能纯享" --workers 4
+  --crop-edge 0.10 --cover-subtitle "高能纯享合集" --workers 4
 ```
 
 ---
 
 ## 作为 AI Agent Skill 安装
 
-将本仓库目录（或仅 `SKILL.md` + `docs/` + `templates/` + `scripts/`）复制到你的 Agent Skills 目录即可（例如 `~/.gemini/config/skills/film-recap-autopilot/` 或 Codex / Claude Code 的对应目录），之后直接对 Agent 说：
-> “用 `film-recap-autopilot` 的 V6 低消耗流程，帮我把 `<原片路径>` 做成一个 12 集的深度拉片解说合集。”
+将本仓库目录（或 `SKILL.md` + `docs/` + `templates/` + `scripts/`）复制到你的 Agent Skills 目录即可（例如 `~/.gemini/config/skills/film-recap-autopilot/` 或 Codex / Claude Code 的对应目录），之后直接告诉 Agent 你想做的片子：
+> “用 `film-recap-autopilot` 帮我做一套原创影视解说，先问清楚我要发哪个平台和片源方式再开工。”
 
 ---
 
 ## 详细文档
 
-- [WORKFLOW_SOP.md](docs/WORKFLOW_SOP.md) — 端到端标准作业手册
-- [BGM_LIBRARY_SETUP.md](docs/BGM_LIBRARY_SETUP.md) — BGM 曲库 slug、Whisper 模型与 `.env` 配置说明（v6.0.1）
+- [WORKFLOW_SOP.md](docs/WORKFLOW_SOP.md) — 端到端标准作业手册（含 3 种片源方式与多平台导出）
+- [BGM_LIBRARY_SETUP.md](docs/BGM_LIBRARY_SETUP.md) — BGM 曲库 slug、Whisper 模型与 `.env` 配置说明
 - [WRITER_GUIDE.md](docs/WRITER_GUIDE.md) — 解说稿密度、钩子与原声戏眼规范
 - [AUDIO_AND_BGM_SPEC.md](docs/AUDIO_AND_BGM_SPEC.md) — 配音、响度与双色字幕标准
-- [NAMING_AND_COMPLIANCE.md](docs/NAMING_AND_COMPLIANCE.md) — 命名一致性与防查重检查清单
-
----
-
-## 更新日志
-
-### v6.0.1（修复反馈问题）
-- 补齐 5 个缺失依赖模块：`v5_media_review.py`、`v5_render_receipt.py`、`v5_resume.py`、`v5_hidden_cut_draft.py`、`v5_writer_patch.py`，实测 `import v4_build / v5_archive_qa / v5_hidden_cut_repair / v6_pipeline` 全部零报错；
-- 修复 `v4_build.py` 中 `fish_key()` 整文件按第一个 `=` 切割的 Bug，支持标准多行 `.env` 与 `#` 注释；
-- `v4_common.py` 自动从 `.env` 读取 `HTTP_PROXY` 与 `FISH_VOICE_REFERENCE_ID`；
-- `v6_pipeline.py` 的 `index` / `render-qa` 移除硬编码 `cuda` + `local_files_only=True`，支持 `--device auto|cuda|cpu` 自动平滑回退 CPU `int8`，并新增 `render-qa --force` 强制重渲开关；
-- 新增 [BGM_LIBRARY_SETUP.md](docs/BGM_LIBRARY_SETUP.md) 说明 BGM 曲库 slug、`workspace/_whisper_models/` 与可选发布适配器边界。
+- [NAMING_AND_COMPLIANCE.md](docs/NAMING_AND_COMPLIANCE.md) — 多平台命名规范与防查重检查清单
+- [ANIME_RECAP_GUIDE.md](docs/ANIME_RECAP_GUIDE.md) — 动漫解说专项适配指南
+- [OPEN_SOURCE_ECOSYSTEM.md](docs/OPEN_SOURCE_ECOSYSTEM.md) — GitHub 开源生态与可插拔工具雷达
+- [RESEARCH_AND_RETENTION_SCIENCE.md](docs/RESEARCH_AND_RETENTION_SCIENCE.md) — arXiv / CVPR 论文启发与高留存心理学
+- [CHANGELOG.md](CHANGELOG.md) — V6.0.1 → V6.1 → V7.0.0 完整更新日志

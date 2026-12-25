@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import threading
 import time
 from pathlib import Path
 
@@ -22,8 +24,13 @@ from v5_media_review import frame_timing
 from v5_render_receipt import digest_file, input_context, media_identity, verify_manifest
 
 
-def run_cmd(cmd: list[str]) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+def run_cmd(cmd: list[str], timeout: float = 300.0) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(
+            cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"cmd timed out after {timeout}s: {' '.join(map(str, cmd))[:300]}") from exc
 
 
 def qa_check(mp4: Path, work_dir: Path, manifest: dict) -> dict:
@@ -107,6 +114,7 @@ def limit_peaks(mp4: Path, work_dir: Path) -> bool:
              "-af", "alimiter=limit=0.78:attack=3:release=50:level=false:latency=1",
              "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", str(staged)],
             check=True,
+            timeout=300,
         )
         qa = qa_check(staged, folder, manifest)
         if not qa["pass"]:
@@ -178,6 +186,8 @@ def main() -> None:
     ap.add_argument("--keep-temp", action="store_true")
     ap.add_argument("--resume-qa", action="store_true", help="Resume missing QA for a verified completed native V5 render")
     ap.add_argument("--repair-peaks", action="store_true", help="Copy the video stream and repair true peaks, then recheck")
+    ap.add_argument("--ep-timeout", type=int, default=int(os.environ.get("RECAP_EP_TIMEOUT", "600")),
+                    help="Hard per-episode watchdog timeout in seconds (0 disables)")
     args = ap.parse_args()
 
     proj = v4_common.load_project(args.project_dir)
@@ -238,6 +248,29 @@ def main() -> None:
                 continue
 
         t0 = time.perf_counter()
+        ep_watchdog: threading.Timer | None = None
+        if args.ep_timeout and args.ep_timeout > 0:
+            def _on_ep_timeout(ep_num: int = ep, started: float = t0, limit: int = args.ep_timeout) -> None:
+                elapsed = round(time.perf_counter() - started, 1)
+                msg = f"Watchdog timeout: EP{ep_num:03d} stalled > {limit}s ({elapsed}s)"
+                print(f"\n[WATCHDOG] {msg} — flushing report and exiting with code 124", flush=True)
+                done_by_ep[ep_num] = {"ep": ep_num, "pass": False, "error": msg, "elapsed_s": elapsed}
+                try:
+                    report_path.write_text(
+                        json.dumps({
+                            "tag": tag, "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                            "ok": ok_cnt, "fail": fail_cnt + 1, "watchdog_ep": ep_num,
+                            "items": [done_by_ep[k] for k in sorted(done_by_ep)],
+                        }, ensure_ascii=False, indent=1),
+                        encoding="utf-8",
+                    )
+                except OSError:
+                    pass
+                os._exit(124)
+
+            ep_watchdog = threading.Timer(float(args.ep_timeout), _on_ep_timeout)
+            ep_watchdog.daemon = True
+            ep_watchdog.start()
         try:
             with project_lock(reports_dir, f"ep{ep:03d}"):
                 pending = None
@@ -282,6 +315,9 @@ def main() -> None:
             if isinstance(e, v4_build.FishTtsFatal):
                 report_path.write_text(json.dumps({"tag": tag, "items": list(done_by_ep.values())}, ensure_ascii=False, indent=1), encoding="utf-8")
                 sys.exit(2)
+        finally:
+            if ep_watchdog is not None:
+                ep_watchdog.cancel()
 
         report_path.write_text(
             json.dumps({

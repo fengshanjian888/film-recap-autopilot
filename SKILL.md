@@ -1,9 +1,9 @@
 ---
 name: film-recap-autopilot
-description: Ultra-lean, reusable, multi-platform V7.0.0 film, TV & anime recap autopilot workflow (V6.0.1 + V6.1 + optional Rust `forge-media` acceleration). Use when the user asks to create original movie/TV/anime commentary episodes, deep-dive film analysis collections, or fixed-length highlight clips for any platform (Douyin, Bilibili, Kuaishou, Xiaohongshu, WeChat Channels, YouTube, TikTok, short-drama platforms, or local export) with minimal LLM token consumption.
+description: Ultra-lean, reusable, multi-platform V7.0.1 film, TV & anime recap autopilot workflow (CUDA preflight & deadlock protection, concurrent TTS prefetch, per-episode watchdog, Rust `forge-media` acceleration). Use when the user asks to create original movie/TV/anime commentary episodes, deep-dive film analysis collections, or fixed-length highlight clips for any platform (Douyin, Bilibili, Kuaishou, Xiaohongshu, WeChat Channels, YouTube, TikTok, short-drama platforms, or local export) with minimal LLM token consumption.
 ---
 
-# Film Recap Autopilot (V7.0.0)
+# Film Recap Autopilot (V7.0.1)
 
 Multi-platform, low-token original movie/TV/anime commentary & recap production workflow. Uses `scripts/v6_pipeline.py` for end-to-end compilation/rendering and **`scripts/v7_forge.py`** as the unified V7.0.0 CLI (combining optional Rust `forge-media` acceleration with all 7 `v6_enhance.py` commands).
 
@@ -75,7 +75,8 @@ Before initializing a workspace or downloading/rendering media, ask the user to 
    Then compile:
    `python scripts/v6_pipeline.py compile <project_dir>`
 5. **Render & QA**:
-   `python scripts/v6_pipeline.py render-qa <project_dir>`
+   `python scripts/v6_pipeline.py render-qa <project_dir> --device auto --ep-timeout 600`
+   (Automatically runs `<5s` CUDA/cuBLAS/Fish-key preflight, concurrent TTS prefetch via `RECAP_TTS_WORKERS`, and per-episode timeout watchdog.)
    Run fast pacing & physical diagnostics:
    `python scripts/v7_forge.py pacing-report --video <ep.mp4>`
    Verify every episode passes `-16 LUFS`, `TP <= -1.0 dBTP`, `black=0`, `sil=0`. If any episode reports `hcuts>0`, run `scripts/v5_hidden_cut_repair.py`.

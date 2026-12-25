@@ -1,4 +1,4 @@
-# Film Recap Autopilot (V7.0.0)
+# Film Recap Autopilot (V7.0.1)
 
 一套**低 Token 消耗、跨平台通用、零硬编码**的原创影视/动漫解说全自动生产工作流，同时支持：
 1. **独立 CLI 流水线**（`scripts/v6_pipeline.py` + `scripts/v7_forge.py`）：本地完成建项、索引、留存预检、编译分镜、免费 TTS 配音、GPU/CPU 渲染、物理质检与多平台发布清单导出；
@@ -26,8 +26,8 @@
 film-recap-autopilot/
 ├── README.md
 ├── SKILL.md                              # AI Agent 通用 Skill 入口（含多平台开局提问）
-├── VERSION                               # 7.0.0
-├── CHANGELOG.md                          # V6.0.1 → V6.1 → V7.0.0 更新日志
+├── VERSION                               # 7.0.1
+├── CHANGELOG.md                          # V6.0.1 → V7.0.0 → V7.0.1 更新日志
 ├── LICENSE                               # MIT
 ├── .env.example                          # 环境变量模板（请复制为 .env 后填写）
 ├── requirements.txt
@@ -98,8 +98,8 @@ python scripts/v6_pipeline.py index ./workspace/my_drama --cases 1 2 3 --device 
 python scripts/v7_forge.py retention-lint --scripts ./workspace/my_drama/v6_scripts.json --ep 1
 python scripts/v6_pipeline.py compile ./workspace/my_drama
 
-# 5) 批量配音 + 渲染 + 物理质检（支持 --force 强制重渲）
-python scripts/v6_pipeline.py render-qa ./workspace/my_drama
+# 5) 批量配音 + 渲染 + 物理质检（内置 <5s CUDA 预检、单集超时看门狗与并发 TTS 预取；支持 --device auto|cuda|cpu 与 --force）
+python scripts/v6_pipeline.py render-qa ./workspace/my_drama --device auto --ep-timeout 600
 
 # 6) 镜头节奏体检 & 导出多平台发布清单（支持 douyin/bilibili/xiaohongshu/wechat-channels/kuaishou/youtube/tiktok/short-drama/local）
 python scripts/v7_forge.py pacing-report --video ./workspace/my_drama_episodes/ep001.mp4

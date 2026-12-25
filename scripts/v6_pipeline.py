@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import ctypes
 import json
 import math
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -24,12 +26,18 @@ from time import sleep
 import wave
 
 KIT = Path(__file__).resolve().parent
+if str(KIT) not in sys.path:
+    sys.path.insert(0, str(KIT))
+import v4_common  # noqa: E402
+
 SHARED_ROOT = Path(os.environ.get("RECAP_SHARED_ROOT", str(Path.cwd() / "workspace")))
 CUDA_DIR = SHARED_ROOT / "_cuda_runtime" / "nvidia"
-ASR_PKG = SHARED_ROOT / "_asr_pkg"
-WHISPER_DIR = SHARED_ROOT / "_whisper_models"
+ASR_PKG = v4_common.discover_shared_path(None, v4_common._KNOWN_ASR_SUBDIRS, SHARED_ROOT, must_contain="faster_whisper")
+WHISPER_DIR = v4_common.discover_shared_path(
+    None, v4_common._KNOWN_WHISPER_SUBDIRS, SHARED_ROOT, must_contain="models--Systran--faster-whisper-small"
+)
 BGM_LIB = SHARED_ROOT / "_bgm_library"
-SECRETS_ENV = SHARED_ROOT / ".env"
+SECRETS_ENV = v4_common.discover_shared_path(None, v4_common._KNOWN_SECRETS_SUBFILES, SHARED_ROOT, is_file=True)
 
 DEFAULT_VOICE = {
     "engine": "fish",
@@ -54,21 +62,105 @@ CONTENT_RANGE_416 = re.compile(r"^content-range:\s*bytes \*/(\d+)", re.I | re.M)
 
 def _ffprobe_json(path: Path) -> dict:
     raw = subprocess.check_output(
-        ["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)]
+        ["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)],
+        timeout=30,
     )
     return json.loads(raw)
 
 
-def _add_cuda_dlls() -> list:
-    handles = []
-    if CUDA_DIR.exists():
-        for folder in CUDA_DIR.glob("*/bin"):
-            try:
-                handles.append(os.add_dll_directory(str(folder)))
-            except Exception:
-                pass
-            os.environ["PATH"] = str(folder) + os.pathsep + os.environ.get("PATH", "")
-    return handles
+def _add_cuda_dlls(shared_root: Path | None = None, project_dir: Path | None = None) -> list:
+    return v4_common.register_cuda_dlls(shared_root or SHARED_ROOT, project_dir)
+
+
+def _check_cublas_loadable() -> tuple[bool, str]:
+    """Fast DLL check before constructing any CUDA WhisperModel (avoids lazy mid-render deadlocks)."""
+    if os.name != "nt":
+        return True, "non-Windows platform"
+    try:
+        ctypes.WinDLL("cublas64_12.dll")
+        return True, "cublas64_12.dll loaded"
+    except OSError as exc:
+        return False, str(exc)
+
+
+def _preflight_render_qa(project: dict, requested_device: str = "auto") -> dict:
+    """Fail-fast <5s pre-flight gate before entering the render loop."""
+    issues: list[str] = []
+    for tool in ("ffmpeg", "ffprobe"):
+        if not shutil.which(tool):
+            issues.append(f"Missing required binary on PATH: {tool}")
+
+    api_key = v4_common.resolve_fish_api_key(
+        project.get("secrets_env"), project.get("shared_root"), project.get("project_dir")
+    )
+    if not api_key:
+        issues.append(
+            f"Missing valid FISH_AUDIO_API_KEY / FISH_API_KEY in {project.get('secrets_env')} or environment"
+        )
+
+    asr_pkg = Path(project["asr_pkg"])
+    if asr_pkg.is_dir() and str(asr_pkg) not in sys.path:
+        sys.path.insert(0, str(asr_pkg))
+    dll_dirs = _add_cuda_dlls(project.get("shared_root"), project.get("project_dir"))
+    cublas_ok, cublas_msg = _check_cublas_loadable()
+
+    if issues:
+        raise RuntimeError("PRE-FLIGHT FAILED:\n  - " + "\n  - ".join(issues))
+
+    whisper_dir = str(project["whisper_dir"])
+    whisper_model = None
+    active_device = "cpu" if requested_device == "cpu" else "cuda"
+    if active_device == "cuda" and not cublas_ok:
+        if requested_device == "cuda":
+            raise RuntimeError(
+                f"PRE-FLIGHT FAILED: CUDA requested but cublas64_12.dll is not loadable ({cublas_msg}). "
+                f"Searched DLL dirs: {[str(d) for d in dll_dirs]}"
+            )
+        print(
+            f"[PRE-FLIGHT] cublas64_12.dll unavailable ({cublas_msg}); cleanly falling back to CPU int8",
+            flush=True,
+        )
+        active_device = "cpu"
+
+    import numpy as np
+    from faster_whisper import WhisperModel
+
+    probe_audio = np.zeros(4800, dtype=np.float32)  # 0.3s @ 16kHz
+    if active_device == "cuda":
+        try:
+            cand = WhisperModel(
+                "small", device="cuda", compute_type="float16",
+                download_root=whisper_dir, local_files_only=False,
+            )
+            list(cand.transcribe(probe_audio, language="zh", beam_size=1)[0])
+            whisper_model = cand
+        except Exception as cuda_err:  # noqa: BLE001
+            if requested_device == "cuda":
+                raise RuntimeError(f"PRE-FLIGHT FAILED: CUDA Whisper probe failed: {cuda_err}") from cuda_err
+            print(
+                f"[PRE-FLIGHT] CUDA Whisper probe failed ({cuda_err}); discarding broken handle and falling back to CPU int8",
+                flush=True,
+            )
+            active_device = "cpu"
+            whisper_model = None
+
+    if active_device == "cpu":
+        whisper_model = WhisperModel(
+            "small", device="cpu", compute_type="int8", cpu_threads=3,
+            download_root=whisper_dir, local_files_only=False,
+        )
+        list(whisper_model.transcribe(probe_audio, language="zh", beam_size=1)[0])
+
+    print(
+        f"[PRE-FLIGHT OK] ffmpeg/ffprobe=ok | fish_key=ok | whisper={active_device} | cuda_dirs={len(dll_dirs)}",
+        flush=True,
+    )
+    return {
+        "device": active_device,
+        "whisper_model": whisper_model,
+        "cublas_ok": cublas_ok,
+        "cuda_dirs": [str(d) for d in dll_dirs],
+    }
 
 
 def cmd_init(args: argparse.Namespace) -> None:
@@ -119,7 +211,7 @@ def _fetch_track(url: str, partial: Path, referer: str, episode: int) -> None:
                     "--range", f"{size}-{end}", "--referer", referer, "--user-agent", "Mozilla/5.0",
                     "--dump-header", "-", "--output", str(block), url,
                 ],
-                capture_output=True, text=True,
+                capture_output=True, text=True, timeout=50,
             )
             r416 = CONTENT_RANGE_416.findall(result.stdout)
             if r416 and int(r416[-1]) == size:
@@ -151,7 +243,7 @@ def _detect_trim_end(video_path: Path, raw_dur: float, max_real_sec: float = 390
             "ffmpeg", "-hide_banner", "-ss", "2400", "-i", str(video_path),
             "-vf", "blackdetect=d=15:pix_th=0.12", "-an", "-f", "null", "-",
         ],
-        capture_output=True, text=True,
+        capture_output=True, text=True, timeout=300,
     )
     m = re.search(r"black_start:(\d+(?:\.\d+)?)\s+black_end:(\d+(?:\.\d+)?)\s+black_duration:(\d+(?:\.\d+)?)", res.stderr)
     if m:
@@ -164,7 +256,7 @@ def _detect_trim_end(video_path: Path, raw_dur: float, max_real_sec: float = 390
             "ffmpeg", "-hide_banner", "-ss", "2400", "-i", str(video_path),
             "-af", "silencedetect=n=-45dB:d=30", "-vn", "-f", "null", "-",
         ],
-        capture_output=True, text=True,
+        capture_output=True, text=True, timeout=300,
     )
     m2 = re.search(r"silence_start:\s*(\d+(?:\.\d+)?)", res2.stderr)
     if m2:
@@ -202,7 +294,7 @@ def cmd_download(args: argparse.Namespace) -> None:
             "-f", "30064+30280/bestvideo[height<=720]+bestaudio/best[height<=720]",
             "--get-url", f"{series}?p={ep}",
         ]
-        r = subprocess.run(cmd, capture_output=True, text=True)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
         urls = [u.strip() for u in r.stdout.splitlines() if u.strip()]
         if r.returncode or len(urls) < 1:
             # Fallback: Bilibili x/web-interface/view + x/player/playurl DASH API
@@ -239,6 +331,7 @@ def cmd_download(args: argparse.Namespace) -> None:
                 ["ffmpeg", "-v", "error", "-y", "-i", str(v_part), "-i", str(a_part),
                  "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-movflags", "+faststart", str(raw_merged)],
                 check=True,
+                timeout=300,
             )
             v_part.unlink(missing_ok=True)
             a_part.unlink(missing_ok=True)
@@ -256,6 +349,7 @@ def cmd_download(args: argparse.Namespace) -> None:
                 ["ffmpeg", "-v", "error", "-y", "-i", str(raw_merged), "-t", str(trim_end),
                  "-c", "copy", "-movflags", "+faststart", str(trimmed)],
                 check=True,
+                timeout=300,
             )
             raw_merged.unlink(missing_ok=True)
             trimmed.replace(out)
@@ -305,11 +399,14 @@ def _build_digest(proj: Path, case_id: int) -> Path:
 
 def cmd_index(args: argparse.Namespace) -> None:
     proj = Path(args.project).resolve()
-    cfg = json.loads((proj / "project_config.json").read_text(encoding="utf-8"))
-    lang = cfg.get("source_lang", "ja")
+    project = v4_common.load_project(proj)
+    lang = project.get("source_lang", "ja")
+    asr_pkg = project["asr_pkg"]
+    whisper_dir = project["whisper_dir"]
     sys.path.insert(0, str(KIT))
-    sys.path.insert(0, str(ASR_PKG))
-    _add_cuda_dlls()
+    if asr_pkg.is_dir() and str(asr_pkg) not in sys.path:
+        sys.path.insert(0, str(asr_pkg))
+    _add_cuda_dlls(project.get("shared_root"), proj)
 
     from faster_whisper import WhisperModel
     model = None
@@ -328,24 +425,27 @@ def cmd_index(args: argparse.Namespace) -> None:
                 if req_dev == "cpu":
                     model = WhisperModel(
                         "small", device="cpu", compute_type="int8",
-                        download_root=str(WHISPER_DIR), local_files_only=local_only,
+                        download_root=str(whisper_dir), local_files_only=local_only,
                     )
                 else:
                     try:
                         model = WhisperModel(
                             "small", device="cuda", compute_type="float16",
-                            download_root=str(WHISPER_DIR), local_files_only=local_only,
+                            download_root=str(whisper_dir), local_files_only=local_only,
                         )
                     except Exception as _cuda_err:
+                        if req_dev == "cuda":
+                            raise
                         print(f"[ASR] CUDA unavailable ({_cuda_err}); falling back to CPU int8", flush=True)
                         model = WhisperModel(
                             "small", device="cpu", compute_type="int8",
-                            download_root=str(WHISPER_DIR), local_files_only=local_only,
+                            download_root=str(whisper_dir), local_files_only=local_only,
                         )
             print(f"[ASR] {stem} ({lang})...", flush=True)
             import numpy as np
             pcm_raw = subprocess.check_output(
-                ["ffmpeg", "-v", "error", "-i", str(vid), "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"]
+                ["ffmpeg", "-v", "error", "-i", str(vid), "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"],
+                timeout=300,
             )
             audio_np = np.frombuffer(pcm_raw, dtype=np.int16).astype(np.float32) / 32768.0
             segs_iter, info = model.transcribe(
@@ -370,6 +470,7 @@ def cmd_index(args: argparse.Namespace) -> None:
             subprocess.run(
                 [sys.executable, str(KIT / "v4_index.py"), "--project-dir", str(proj), "--case", str(ep), "--cuda-scan"],
                 check=True,
+                timeout=900,
             )
         else:
             print(f"[INDEX SKIP] {stem}", flush=True)
@@ -523,6 +624,7 @@ def _generate_cover(proj: Path, title: str, subtitle: str, src_vid: Path | None 
     subprocess.run(
         ["ffmpeg", "-v", "error", "-y", "-ss", str(ts), "-i", str(vid), "-frames:v", "1", "-vf", vf, "-q:v", "2", str(cover)],
         check=True,
+        timeout=60,
     )
     print(f"[COVER] generated {cover.name} from tv01@{ts}s", flush=True)
 
@@ -638,45 +740,43 @@ def cmd_render_qa(args: argparse.Namespace) -> None:
     proj = Path(args.project).resolve()
     os.environ["OPENBLAS_NUM_THREADS"] = "1"
     sys.path.insert(0, str(KIT))
-    sys.path.insert(0, str(ASR_PKG))
-    _add_cuda_dlls()
 
-    import numpy as np
     import v4_batch_render
     import v4_build
     from v4_common import load_project
-    from faster_whisper import WhisperModel
 
     project = load_project(proj)
-    attempted = False
+    preflight = _preflight_render_qa(project, requested_device=str(getattr(args, "device", "auto") or "auto"))
+    v4_build._WHISPER = preflight["whisper_model"]
     native_align = v4_build.whisper_chars
 
-    def gpu_align(wav, render_project):
-        nonlocal attempted
-        if not attempted:
-            attempted = True
-            try:
-                v4_build._WHISPER = WhisperModel(
-                    "small",
-                    device="cuda",
-                    compute_type="float16",
-                    download_root=str(render_project["whisper_dir"]),
-                    local_files_only=False,
+    def safe_align(wav, render_project):
+        # Never keep a poisoned/half-initialized CUDA model across episodes.
+        if v4_build._WHISPER is None:
+            from faster_whisper import WhisperModel
+            v4_build._WHISPER = WhisperModel(
+                "small", device="cpu", compute_type="int8", cpu_threads=3,
+                download_root=str(render_project["whisper_dir"]), local_files_only=False,
+            )
+        try:
+            return native_align(wav, render_project)
+        except Exception as align_err:  # noqa: BLE001
+            if preflight["device"] == "cuda":
+                print(
+                    f"[ALIGN FALLBACK] CUDA align failed ({align_err}); resetting handle to CPU int8",
+                    flush=True,
                 )
-            except Exception:
-                try:
-                    v4_build._WHISPER = WhisperModel(
-                        "small",
-                        device="cpu",
-                        compute_type="int8",
-                        download_root=str(render_project["whisper_dir"]),
-                        local_files_only=False,
-                    )
-                except Exception:
-                    v4_build._WHISPER = None
-        return native_align(wav, render_project)
+                from faster_whisper import WhisperModel
+                v4_build._WHISPER = None
+                preflight["device"] = "cpu"
+                v4_build._WHISPER = WhisperModel(
+                    "small", device="cpu", compute_type="int8", cpu_threads=3,
+                    download_root=str(render_project["whisper_dir"]), local_files_only=False,
+                )
+                return native_align(wav, render_project)
+            raise
 
-    v4_build.whisper_chars = gpu_align
+    v4_build.whisper_chars = safe_align
 
     # Enable RTX NVENC fast compact export (~22-30MB/ep instead of 60MB)
     native_run = v4_build.run
@@ -705,19 +805,25 @@ def cmd_render_qa(args: argparse.Namespace) -> None:
     ep_end = args.end or targets[-1]["ep"]
     eps = [str(t["ep"]) for t in targets if ep_start <= int(t["ep"]) <= ep_end]
     skip_flag = [] if getattr(args, "force", False) else ["--skip-existing"]
-    sys.argv = ["v4_batch_render.py", "--project-dir", str(proj)] + skip_flag + ["--eps"] + eps
+    ep_timeout = int(getattr(args, "ep_timeout", 600))
+    sys.argv = (
+        ["v4_batch_render.py", "--project-dir", str(proj), "--ep-timeout", str(ep_timeout)]
+        + skip_flag
+        + ["--eps"]
+        + eps
+    )
     v4_batch_render.main()
 
-    # Run archive QA (v5_archive_qa expects a non-existing target dir)
+    # Run archive QA (v5_archive_qa requires output dir outside active work/out/source dirs)
     import time as _t
-    qa_out = proj / "v4_reports" / f"v5_archive_{int(_t.time())}"
+    qa_out = proj.parent / "_qa_archive" / f"{proj.name}_{int(_t.time())}"
     qa_cmd = [
         sys.executable, str(KIT / "v5_archive_qa.py"),
         "--project-dir", str(proj),
         "--range", str(ep_start), str(ep_end),
         "--output-dir", str(qa_out),
     ]
-    subprocess.run(qa_cmd, check=False)
+    subprocess.run(qa_cmd, check=False, timeout=300)
     qa_file = proj / "v4_reports" / "workbuddy_release_audit.json"
     summary = {"ok": True, "project": proj.name}
     if qa_file.exists():
@@ -921,6 +1027,8 @@ def main() -> None:
     p_rq.add_argument("--start", type=int, default=0)
     p_rq.add_argument("--end", type=int, default=0)
     p_rq.add_argument("--workers", type=int, default=2)
+    p_rq.add_argument("--device", choices=["auto", "cuda", "cpu"], default="auto")
+    p_rq.add_argument("--ep-timeout", type=int, default=int(os.environ.get("RECAP_EP_TIMEOUT", "600")))
     p_rq.add_argument("--force", action="store_true", help="Re-render existing episodes instead of skipping")
     p_rq.set_defaults(func=cmd_render_qa)
 

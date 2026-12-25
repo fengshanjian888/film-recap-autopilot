@@ -5,8 +5,8 @@ from pathlib import Path
 p = Path(sys.argv[1])
 sheet_dir = Path(sys.argv[2]) if len(sys.argv) > 2 else p.parent
 
-def run(c):
-    return subprocess.run(c, capture_output=True, text=True, encoding="utf-8", errors="replace")
+def run(c, timeout: float = 300.0):
+    return subprocess.run(c, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
 
 pr = json.loads(run(["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height,r_frame_rate", "-of", "json", str(p)]).stdout)
 dur = float(pr["format"]["duration"])

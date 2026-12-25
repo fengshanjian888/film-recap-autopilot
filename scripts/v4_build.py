@@ -29,7 +29,7 @@ from uuid import uuid4
 import urllib.error
 import urllib.request
 import wave
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait as wait_futures
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -53,10 +53,16 @@ VO_FX = ("highpass=f=75,equalizer=f=230:t=q:w=1.0:g=-2.5,equalizer=f=4200:t=q:w=
 _WHISPER = None
 
 
-def run(cmd, check=True):
-    r = subprocess.run([str(c) for c in cmd], capture_output=True, text=True, encoding="utf-8", errors="replace")
+def run(cmd, check=True, timeout: float | None = 300.0):
+    args = [str(c) for c in cmd]
+    try:
+        r = subprocess.run(
+            args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"cmd timed out after {timeout}s: {' '.join(args)[:300]}") from exc
     if check and r.returncode != 0:
-        raise RuntimeError(f"cmd failed: {' '.join(map(str, cmd))[:300]}\n{r.stderr[-1500:]}")
+        raise RuntimeError(f"cmd failed: {' '.join(args)[:300]}\n{r.stderr[-1500:]}")
     return r
 
 
@@ -100,21 +106,11 @@ def fade(a: np.ndarray, fin: float = 0.03, fout: float = 0.05) -> np.ndarray:
 
 
 def fish_key(secrets_env: Path) -> str:
-    """Safely parse FISH_AUDIO_API_KEY from a multi-line .env file (ignoring comments) or os.environ."""
-    if secrets_env.is_file():
-        for raw_line in secrets_env.read_text(encoding="utf-8").splitlines():
-            line = raw_line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            k, v = line.split("=", 1)
-            if k.strip() == "FISH_AUDIO_API_KEY":
-                val = v.strip().strip('"').strip("'")
-                if val and not val.startswith("your_"):
-                    return val
-    env_val = os.environ.get("FISH_AUDIO_API_KEY", "").strip()
-    if env_val:
-        return env_val
-    raise RuntimeError(f"Missing valid FISH_AUDIO_API_KEY in {secrets_env} or environment")
+    """Safely parse FISH_AUDIO_API_KEY or FISH_API_KEY from .env (ignoring comments) or os.environ."""
+    val = v4_common.resolve_fish_api_key(secrets_env)
+    if val:
+        return val
+    raise RuntimeError(f"Missing valid FISH_AUDIO_API_KEY / FISH_API_KEY in {secrets_env} or environment")
 
 
 FISH_OUTAGE_EXIT = 75
@@ -171,28 +167,43 @@ def tts_fish(text: str, out_mp3: Path, voice: dict, secrets_env: Path, proxy: st
         try:
             if connect_to or att % 2 == 1:
                 # Alternate curl.exe and urllib on transient proxy SSL drops
-                tmp_body = out_mp3.with_suffix(".req.json")
+                tmp_body = out_mp3.with_name(f".{out_mp3.stem}.{uuid4().hex}.req.json")
+                tmp_dl = out_mp3.with_name(f".{out_mp3.stem}.{uuid4().hex}.part")
                 tmp_body.write_bytes(raw_body)
                 cmd = [
                     "curl.exe", "-sS", "-X", "POST", "--http1.1", "--tlsv1.2",
-                    "--connect-timeout", "25", "--max-time", "180",
+                    "--connect-timeout", "20", "--max-time", "90",
                     "-H", f"Authorization: Bearer {key}",
                     "-H", "Content-Type: application/json",
                     "-H", f"model: {model_hdr}",
                     "--data-binary", f"@{tmp_body}",
-                    "-o", str(out_mp3), "-w", "%{http_code}",
+                    "-o", str(tmp_dl), "-w", "%{http_code}",
                     "https://api.fish.audio/v1/tts",
                 ]
                 if proxy:
                     cmd[1:1] = ["-x", proxy]
                 if connect_to:
                     cmd[1:1] = ["--connect-to", connect_to]
-                rc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
-                tmp_body.unlink(missing_ok=True)
+                try:
+                    rc = subprocess.run(
+                        cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=110
+                    )
+                except subprocess.TimeoutExpired as exc:
+                    tmp_dl.unlink(missing_ok=True)
+                    outage_only &= True
+                    last = f"curl timed out after {exc.timeout}s"
+                    delay = min(20, 3 * (att + 1))
+                    if att < 11:
+                        time.sleep(delay)
+                    continue
+                finally:
+                    tmp_body.unlink(missing_ok=True)
                 code = int((rc.stdout or "0").strip() or 0)
-                if rc.returncode == 0 and code == 200 and out_mp3.is_file() and out_mp3.stat().st_size >= 500:
+                if rc.returncode == 0 and code == 200 and tmp_dl.is_file() and tmp_dl.stat().st_size >= 500:
+                    os.replace(tmp_dl, out_mp3)
                     time.sleep(0.35)
                     return
+                tmp_dl.unlink(missing_ok=True)
                 if code in (401, 402, 403):
                     raise FishTtsFatal(f"Fish TTS fatal HTTP {code}")
                 outage_only &= fish_outage_status(code, rc.returncode)
@@ -201,11 +212,16 @@ def tts_fish(text: str, out_mp3: Path, voice: dict, secrets_env: Path, proxy: st
                 if att < 11:
                     time.sleep(delay)
                 continue
-            with op.open(req, timeout=180) as r:
+            with op.open(req, timeout=90) as r:
                 data = r.read()
                 if len(data) < 500:
                     raise RuntimeError(f"Fish returned tiny payload: {len(data)} bytes")
-                out_mp3.write_bytes(data)
+                tmp_dl = out_mp3.with_name(f".{out_mp3.stem}.{uuid4().hex}.part")
+                try:
+                    tmp_dl.write_bytes(data)
+                    os.replace(tmp_dl, out_mp3)
+                finally:
+                    tmp_dl.unlink(missing_ok=True)
             time.sleep(0.35)
             return
         except FishTtsFatal:
@@ -235,6 +251,16 @@ def voice_cache_path(project_dir: Path, text: str, voice: dict) -> Path:
     return project_dir / "voice-cache-v4" / f"{key}.wav"
 
 
+def tts_worker_count() -> int:
+    """Return bounded TTS prefetch concurrency from RECAP_TTS_WORKERS (default 2, capped at 3)."""
+    raw = os.environ.get("RECAP_TTS_WORKERS", "2").strip()
+    try:
+        val = int(raw)
+    except ValueError:
+        val = 2
+    return max(1, min(3, val))
+
+
 def synth(text: str, voice: dict, proj: dict, force: bool = False, *,
           cached_tts_only: bool = False) -> tuple[Path, float]:
     wav = voice_cache_path(proj["project_dir"], text, voice)
@@ -245,12 +271,62 @@ def synth(text: str, voice: dict, proj: dict, force: bool = False, *,
         mp3 = wav.with_suffix(".mp3")
         if voice.get("engine", "fish") != "fish":
             raise ValueError(f"Unsupported TTS engine in V4 kit: {voice.get('engine')}")
-        tts_fish(text, mp3, voice, proj["secrets_env"], proj["proxy"])
-        trim = ("silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.03,areverse,"
-                "silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.06,areverse")
-        to_wav48(mp3, wav, trim)
+        tag = uuid4().hex
+        tmp_mp3 = mp3.with_name(f".{mp3.stem}.{tag}.tmp.mp3")
+        tmp_wav = wav.with_name(f".{wav.stem}.{tag}.tmp.wav")
+        try:
+            tts_fish(text, tmp_mp3, voice, proj["secrets_env"], proj["proxy"])
+            os.replace(tmp_mp3, mp3)
+            trim = ("silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.03,areverse,"
+                    "silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.06,areverse")
+            to_wav48(mp3, tmp_wav, trim)
+            os.replace(tmp_wav, wav)
+        finally:
+            tmp_mp3.unlink(missing_ok=True)
+            tmp_wav.unlink(missing_ok=True)
     a = read_wav(wav)
     return wav, len(a) / SR
+
+
+def prefetch_vo_tts(segments: list[dict], voice: dict, proj: dict, force_tts: bool = False, *,
+                    cached_tts_only: bool = False) -> set[Path]:
+    """Concurrently prefetch unique uncached VO TTS items (default 2 workers, capped at 3)."""
+    pdir = proj["project_dir"]
+    seen: set[Path] = set()
+    todo: list[tuple[Path, str]] = []
+    for seg in segments:
+        if seg.get("type") != "vo":
+            continue
+        text = seg["text"]
+        wav = voice_cache_path(pdir, text, voice)
+        if wav in seen:
+            continue
+        seen.add(wav)
+        if force_tts or not wav.is_file():
+            todo.append((wav, text))
+
+    workers = tts_worker_count()
+    if cached_tts_only or workers <= 1 or len(todo) <= 1:
+        return set()
+
+    done_paths: set[Path] = set()
+    pool = ThreadPoolExecutor(max_workers=min(workers, len(todo)))
+    pending = {pool.submit(synth, text, voice, proj, force_tts, cached_tts_only=False): wav for wav, text in todo}
+    try:
+        while pending:
+            finished, _ = wait_futures(pending.keys(), return_when=FIRST_COMPLETED)
+            for fut in finished:
+                wav = pending.pop(fut)
+                fut.result()  # re-raises exact original error (FishTtsFatal / FishTtsUnavailable / etc.)
+                done_paths.add(wav)
+    except BaseException:
+        for rem in pending:
+            rem.cancel()
+        pool.shutdown(wait=True, cancel_futures=True)
+        raise
+    else:
+        pool.shutdown(wait=True)
+    return done_paths
 
 
 def whisper_chars(wav: Path, proj: dict) -> list[tuple[float, float]]:
@@ -258,6 +334,7 @@ def whisper_chars(wav: Path, proj: dict) -> list[tuple[float, float]]:
     if _WHISPER is None:
         if proj["asr_pkg"].is_dir() and str(proj["asr_pkg"]) not in sys.path:
             sys.path.insert(0, str(proj["asr_pkg"]))
+        v4_common.register_cuda_dlls(proj.get("shared_root"), proj.get("project_dir"))
         os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
         from faster_whisper import WhisperModel
         _WHISPER = WhisperModel("small", device="cpu", compute_type="int8", cpu_threads=3,
@@ -783,6 +860,7 @@ def build(proj: dict, sb_path: Path, force_tts: bool = False, *, cached_tts_only
         render_assets = observe_assets(render_assets, [src_wav])
         src_a = read_wav(src_wav)
 
+    prefetched_wavs = prefetch_vo_tts(sb["segments"], voice, proj, force_tts, cached_tts_only=cached_tts_only)
     plan, cues, t = [], [], 0.0
     title_at = None
     for i, seg in enumerate(sb["segments"]):
@@ -799,7 +877,9 @@ def build(proj: dict, sb_path: Path, force_tts: bool = False, *, cached_tts_only
                 cues.append({"kind": "orig", "start": t + max(0.0, s0 - a), "end": t + min(s1, b) - a, "text": txt})
             plan.append({"i": i, "kind": kind, "t0": t, "dur": dur, "pieces": pieces, "src": [a, b], "seg": seg})
         else:
-            wav0, vd = synth(seg["text"], voice, proj, force_tts, cached_tts_only=cached_tts_only)
+            wav_key = voice_cache_path(pdir, seg["text"], voice)
+            seg_force = False if wav_key in prefetched_wavs else force_tts
+            wav0, vd = synth(seg["text"], voice, proj, seg_force, cached_tts_only=cached_tts_only)
             render_assets = observe_assets(render_assets, [wav0])
             wav = work / f"vo_{i:02d}.wav"
             to_wav48(wav0, wav, VO_FX)

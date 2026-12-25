@@ -59,7 +59,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args or args[0] in {"status", "--version", "-v"}:
         exe = find_forge_media()
         info: dict[str, Any] = {
-            "workflow_version": "7.0.0",
+            "workflow_version": "7.0.1",
             "v6_enhance_present": ENHANCE_SCRIPT.is_file(),
             "forge_media_available": bool(exe),
             "forge_media_path": exe,
